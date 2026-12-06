@@ -15,7 +15,8 @@ public static class AuthEndpoints
         var group = app.MapGroup("/auth").WithTags("Auth");
 
         group.MapGet("/login/{provider}", LoginAsync).AllowAnonymous();
-        group.MapPost("/logout", LogoutAsync).RequireAuthorization();
+        // Cast: a handler taking only HttpContext binds as RequestDelegate, which silently drops the returned IResult.
+        group.MapPost("/logout", (Delegate)LogoutAsync).RequireAuthorization();
         group.MapGet("/me", (ClaimsPrincipal user) => Results.Ok(new MeResponse(
                 user.GetUserId(),
                 user.FindFirst(ClaimTypes.Name)?.Value,
