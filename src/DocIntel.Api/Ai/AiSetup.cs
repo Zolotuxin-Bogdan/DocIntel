@@ -1,4 +1,5 @@
 using System.ClientModel;
+using System.ClientModel.Primitives;
 using System.ComponentModel.DataAnnotations;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Options;
@@ -26,6 +27,10 @@ public sealed class AiOptions
     /// <summary>Texts per embeddings request. Lower it if the provider rejects large batches or you hit rate limits.</summary>
     [Range(1, 100)]
     public int EmbeddingBatchSize { get; init; } = 32;
+
+    /// <summary>Per HTTP attempt. The SDK default (100 s) lets a stuck provider hold a request for minutes across retries.</summary>
+    [Range(5, 300)]
+    public int TimeoutSeconds { get; init; } = 30;
 }
 
 public static class AiSetup
@@ -47,7 +52,14 @@ public static class AiSetup
             var options = sp.GetRequiredService<IOptions<AiOptions>>().Value;
             return new OpenAIClient(
                 new ApiKeyCredential(options.ApiKey),
-                new OpenAIClientOptions { Endpoint = new Uri(options.Endpoint) });
+                new OpenAIClientOptions
+                {
+                    Endpoint = new Uri(options.Endpoint),
+                    NetworkTimeout = TimeSpan.FromSeconds(options.TimeoutSeconds),
+                    // Logs every attempt with status code and duration (category System.ClientModel), which is
+                    // the only way to tell a 429 from a slow model. The Authorization header is redacted by the SDK.
+                    ClientLoggingOptions = new ClientLoggingOptions { LoggerFactory = sp.GetRequiredService<ILoggerFactory>() }
+                });
         });
 
         services.AddEmbeddingGenerator(sp =>
@@ -55,7 +67,6 @@ public static class AiSetup
                 .GetEmbeddingClient(sp.GetRequiredService<IOptions<AiOptions>>().Value.EmbeddingModel)
                 .AsIEmbeddingGenerator());
 
-        // Not used yet; registered now so stage 3 (Q&A) only adds an endpoint.
         services.AddChatClient(sp =>
             sp.GetRequiredService<OpenAIClient>()
                 .GetChatClient(sp.GetRequiredService<IOptions<AiOptions>>().Value.ChatModel)
