@@ -14,9 +14,7 @@ namespace DocIntel.Api.Tests.Infrastructure;
 /// </summary>
 public sealed class DocIntelApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
-    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder()
-        .WithImage("pgvector/pgvector:pg17")
-        .Build();
+    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("pgvector/pgvector:pg17").Build();
 
     public async ValueTask InitializeAsync() => await _postgres.StartAsync();
 
