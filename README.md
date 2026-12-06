@@ -3,20 +3,33 @@
 Upload PDFs, then ask questions about them with page-level citations and extract structured data —
 an ASP.NET Core backend built on provider-agnostic AI abstractions (`Microsoft.Extensions.AI`).
 
-> **Status:** stages 1–2 of 5 are implemented (auth, upload, background ingestion into pgvector).
-> See [Roadmap](#roadmap).
+> **Status:** stages 1–3 of 5 are implemented (auth, upload, background ingestion into pgvector,
+> Q&A with page citations). See [Roadmap](#roadmap).
 
 ## Architecture
 
 ```
 Client ──► ASP.NET Core minimal API ──► PostgreSQL + pgvector
-   │        ├─ /auth       Google / Microsoft OAuth → cookie
-   │        ├─ /documents  upload, list, status, delete
+   │        ├─ /auth            Google / Microsoft OAuth → cookie
+   │        ├─ /documents       upload, list, status, delete
+   │        ├─ /documents/ask   question → nearest chunks (owner-scoped SQL) → LLM → answer + citations
    │        └─ IngestionQueue (Channel) ──► IngestionWorker (BackgroundService)
    │                                         PDF → pages → chunks → embeddings
    │                                                         │
    └────────────────────────────────────────────  IEmbeddingGenerator / IChatClient
                                                   (Gemini, OpenAI, Ollama… via config)
+```
+
+Example answer from `POST /documents/ask` (real Gemini run on a sample contract):
+
+```json
+{
+  "answer": "The monthly fee is 4,800 EUR, excluding VAT [1]. The payment terms are net 30 days from the invoice date [1].",
+  "citations": [
+    { "source": 1, "documentId": "01a24cd4-…", "fileName": "contract.pdf", "pageNumber": 2,
+      "excerpt": "2. FEES AND PAYMENT\nThe monthly fee is 4,800 EUR, excluding VAT. …" }
+  ]
+}
 ```
 
 Key decisions:
@@ -30,6 +43,8 @@ Key decisions:
 | Chunks never cross pages | Every answer can cite exactly one page |
 | Embedding size is a code constant (768) | The `vector(768)` column and HNSW index come from the migration; changing it requires re-embedding |
 | Upload is idempotent (SHA-256 per owner) | Re-uploading a file does not cost another round of embeddings |
+| The model cites `[n]`, the server resolves it | File names and page numbers come from the database, so the model cannot invent a citation |
+| Deadline on AI calls, 503 on provider failure | A stuck provider costs the user 45 s, not minutes, and is reported as "try later", not as a server bug |
 
 ## Run locally
 
@@ -56,6 +71,8 @@ Try it in Scalar:
 1. `POST /auth/dev-login?user=me` — local-only login, no OAuth setup needed (not mapped in Production).
 2. `POST /documents` with a PDF in the `file` form field → `202 Accepted`.
 3. `GET /documents/{id}` until `status` is `Ready`.
+4. `POST /documents/ask` with `{ "question": "What are the payment terms?" }` — optionally
+   `"documentIds": ["…"]` to search specific documents.
 
 ### Optional: real OAuth
 
@@ -88,15 +105,19 @@ dotnet test   # Docker must be running: integration tests start pgvector in Test
 ```
 
 - `TextChunkerTests` — chunking rules (page boundaries, sentence-aware cuts, termination on text without spaces).
-- `DocumentsApiTests` — real API + real Postgres; only the embedding provider is faked (deterministic vectors),
-  so tests are free and offline. Covers ingestion, idempotent upload, PDF validation, per-user isolation, 401 behaviour.
+- `DocumentsApiTests` — real API + real Postgres; only the AI provider is faked (deterministic vectors, scripted
+  chat), so tests are free and offline. Covers ingestion, idempotent upload, PDF validation, per-user isolation, 401.
+- `QuestionsApiTests` — citation points to the right document and page, citation numbers the model invented are
+  dropped, no AI call when there is nothing to search, other users' documents never become sources,
+  `documentIds` filter, 503 when the provider fails or hangs.
+- `AnswerPromptTests` — `[n]` parsing, a document cannot break out of its `<source>` tag.
 - `AuthApiTests` — logout returns `204` and the session cookie stops working.
 
 ## Roadmap
 
 - [x] **1. Skeleton** — OAuth (Google, Microsoft) + dev login, Postgres + pgvector, upload/list/get/delete
 - [x] **2. Ingestion** — PDF text per page → chunks → embeddings → HNSW index, crash-safe re-queue
-- [ ] **3. Q&A with citations** — `POST /documents/ask`: embed question → cosine search scoped to owner
+- [x] **3. Q&A with citations** — `POST /documents/ask`: embed question → cosine search scoped to owner
       (`CosineDistance` from Pgvector.EntityFrameworkCore) → `IChatClient` with numbered sources → answer + page citations
 - [ ] **4. Structured extraction** — `POST /documents/{id}/extract/invoice` → typed record via `GetResponseAsync<T>`, validated
 - [ ] **5. Quality & delivery** — `Microsoft.Extensions.AI.Evaluation` evals for answer groundedness, Dockerfile,
@@ -108,3 +129,6 @@ dotnet test   # Docker must be running: integration tests start pgvector in Test
 - The embedding provider must honour the requested 768 dimensions. If it does not, ingestion fails loudly
   rather than writing vectors the index cannot use.
 - File bytes are stored in Postgres; fine for the 10 MB limit, move to blob storage before raising it.
+- Retrieval has no relevance threshold: the model is instructed to answer "not found" when the sources do not
+  contain the answer. Answer quality is not measured yet — evals are stage 5.
+- With many users, HNSW filtering can return fewer than `Qa:TopK` chunks; pgvector's iterative index scans fix that.

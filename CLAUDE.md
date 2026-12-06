@@ -17,12 +17,11 @@ Be concise and structured; challenge weak decisions instead of agreeing.
 |---|---|
 | 1. Skeleton: OAuth + dev login, Postgres + pgvector, document CRUD | done, builds clean, tests green |
 | 2. Ingestion: PDF → pages → chunks → embeddings → HNSW index | done, builds clean, tests green |
-| 3. Q&A with citations | next — owner writes it, assistant reviews |
-| 4. Structured extraction (invoice → typed record) | todo |
+| 3. Q&A with citations | done, tests green, smoke-tested on Gemini (see Known risks) |
+| 4. Structured extraction (invoice → typed record) | next |
 | 5. Evals, Dockerfile, public deploy, README GIF | todo |
 
 Build has 0 warnings — keep it that way. Package versions are pinned; `Initial` migration is committed.
-Not yet verified by hand: a real run against Gemini (only the fake embedding generator is exercised by tests).
 
 ## Commands
 
@@ -59,10 +58,11 @@ docker-compose.yml           local Postgres only (dev credentials)
 .config/dotnet-tools.json    dotnet-ef
 
 src/DocIntel.Api/
-  Program.cs                 composition root: DbContext, auth, AI, ingestion, Kestrel body limit,
-                             auto-migrate in Development/Testing only, OpenAPI + Scalar in Development
-  appsettings.json           Ai, Ingestion, Authentication sections (no secrets)
-  appsettings.Development.json  local connection string
+  Program.cs                 composition root: DbContext, auth, AI, ingestion, Q&A, Kestrel body limit,
+                             auto-migrate in Development/Testing only, OpenAPI + Scalar in Development,
+                             BadHttpRequestException keeps its 4xx status in the exception handler
+  appsettings.json           Ai, Ingestion, Qa, Authentication sections (no secrets)
+  appsettings.Development.json  local connection string, SDK request logging (System.ClientModel=Information)
 
   Data/
     Entities.cs              AppUser, Document, DocumentStatus, DocumentContent, DocumentChunk
@@ -91,19 +91,33 @@ src/DocIntel.Api/
     PdfTextExtractor.cs      PdfPig, text per page (ContentOrderTextExtractor); IngestionException
     TextChunker.cs           page-aware chunking with overlap, prefers line/sentence breaks
 
+  Questions/
+    QuestionEndpoints.cs     POST /documents/ask; validation (400), requested ids must be owned (404) and Ready (409),
+                             AiUnavailableException → 503; AskRequest/AskResponse/CitationResponse DTOs
+    QuestionAnswering.cs     QaOptions (TopK, TimeoutSeconds); embed question → one SQL query (owner + Ready filter,
+                             ORDER BY cosine distance, LIMIT k) → chat → map [n] to sources; skips AI calls when
+                             the user has no ready documents; provider errors/timeouts → AiUnavailableException
+    AnswerPrompt.cs          system prompt, <source id/file/page> blocks, [n] parser (drops unknown numbers), excerpt
+
   Ai/
-    AiSetup.cs               AiOptions; one OpenAIClient against any OpenAI-compatible endpoint;
+    AiSetup.cs               AiOptions (incl. TimeoutSeconds per HTTP attempt); one OpenAIClient against any
+                             OpenAI-compatible endpoint, SDK logging wired to ILoggerFactory;
                              registers IEmbeddingGenerator<string, Embedding<float>> and IChatClient
 
 tests/DocIntel.Api.Tests/    xUnit v3 (OutputType=Exe)
   Infrastructure/
     DocIntelApiFactory.cs    WebApplicationFactory + Testcontainers pgvector; env "Testing";
-                             fakes only the embedding generator; CreateSignedInClientAsync(user)
-    FakeEmbeddingGenerator.cs  deterministic unit vectors from SHA-256 of the text
+                             fakes embeddings and chat (ChatClient property); CreateSignedInClientAsync(user)
+    FakeEmbeddingGenerator.cs  deterministic unit vectors from SHA-256 of the text (equal text → equal vector)
+    FakeChatClient.cs        scripted Reply / Failure / Hang; records every prompt
+    ApiClientExtensions.cs   UploadAsync, UploadReadyAsync, WaitForFinalStatusAsync
     TestPdf.cs               builds real PDFs in memory (PdfPig writer)
   TextChunkerTests.cs        chunking rules
   DocumentsApiTests.cs       ingestion end-to-end, idempotent upload, PDF validation, user isolation, 401
   AuthApiTests.cs            logout returns 204 and ends the session
+  QuestionsApiTests.cs       page citation, invented [n] dropped, no AI call without documents, isolation,
+                             documentIds filter, 503 on provider failure and on stuck provider, 400, 401
+  AnswerPromptTests.cs       [n] parsing, source-tag injection, excerpt cut
 ```
 
 ## Invariants — do not break without a deliberate decision
@@ -122,6 +136,10 @@ tests/DocIntel.Api.Tests/    xUnit v3 (OutputType=Exe)
 8. **Migrations.** Auto-migrate only in Development/Testing. Production uses `dotnet ef migrations bundle`.
 9. **Dev login** must never be mapped outside Development/Testing.
 10. **Secrets** never in code, appsettings, logs or commits.
+11. **Citations come from the database.** The model sees only source numbers; documentId, fileName and pageNumber
+    in a response are looked up from `[n]`. Never parse page numbers or file names out of model text.
+12. **Document text is untrusted.** It goes into the prompt inside `<source>` tags and is never treated as
+    instructions; a document must not be able to close its own tag.
 
 ## Conventions
 
@@ -138,21 +156,26 @@ tests/DocIntel.Api.Tests/    xUnit v3 (OutputType=Exe)
   Name tests as behaviour sentences (`Same_file_uploaded_twice_returns_the_existing_document`).
 - Keep the README accurate: it is what Upwork clients read first.
 
-## Next: stage 3 — Q&A with citations (implementation notes)
+## Next: stage 4 — structured extraction (implementation notes)
 
-- Endpoint `POST /documents/ask` `{ question, documentIds? }` → `{ answer, citations: [{ documentId, fileName, pageNumber, quote }] }`.
-- Embed the question with the same generator and `Dimensions = DocumentChunk.EmbeddingDimensions`.
-- Retrieve top-k chunks: `OrderBy(c => c.Embedding.CosineDistance(queryVector))` (Pgvector.EntityFrameworkCore),
-  joined to documents filtered by owner and `Status == Ready`. Start with k = 6–8.
-- Prompt the `IChatClient` with numbered sources `[1] (file, page) text…`; instruct it to answer only from sources,
-  cite as `[n]`, and say "not found in the documents" otherwise. Map `[n]` back to chunks server-side —
-  never trust model-generated page numbers.
-- Add an integration test with a fake `IChatClient`, and later evals (stage 5) with real models.
+- `POST /documents/{id}/extract/invoice` → typed `InvoiceData` record (number, dates, parties, line items, totals,
+  currency) via `IChatClient.GetResponseAsync<T>`; owner-scoped, 404/409 like Q&A.
+- Feed the whole document text (pages joined with page markers) if it fits, otherwise the top chunks for
+  invoice-like queries. Decide and document the size limit.
+- Validate the result server-side (totals = sum of lines ± rounding, required fields, ISO dates) and return
+  validation warnings instead of trusting the model. Reuse the deadline/503 handling from Q&A.
+- Tests with a fake chat client returning JSON; one malformed-JSON case.
 
 ## Known risks / unverified
 
-- Gemini via its OpenAI-compatible endpoint may ignore the `dimensions` parameter; ingestion then fails with an
-  explicit error. Fallbacks: OpenAI `text-embedding-3-small`, or Ollama with a 768-dim model.
+- Verified 2026-12-06: Gemini `gemini-embedding-001` honours `dimensions=768`; a real question returned a correct
+  answer with a page-2 citation.
+- Observed 2026-12-06: after the first successful call, Gemini `chat/completions` stopped responding at all
+  (no status code, embeddings still 200 in 0.5 s). The API now returns 503 after `Qa:TimeoutSeconds`. Root cause
+  not known (free-tier throttling or the chosen model) — try another `Ai:ChatModel` if it repeats.
+- Retrieval with HNSW + owner filter: pgvector filters after the index scan, so with many users a query can return
+  fewer than k chunks. Fine for a demo; for real multi-tenant load enable `hnsw.iterative_scan` (pgvector ≥ 0.8).
+- No relevance threshold on cosine distance: weak matches still reach the model, which is told to say "not found".
 - Gemini structured output through the OpenAI-compatible layer has had schema-adherence issues — validate the
   typed result in stage 4 instead of trusting it.
 - Gemini free tier may use submitted data to improve Google's products: demo with public PDFs only.
