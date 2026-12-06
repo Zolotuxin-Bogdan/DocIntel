@@ -11,6 +11,10 @@ using Scalar.AspNetCore;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddProblemDetails();
+// In Development minimal APIs throw on malformed requests instead of answering 400; keep their status code
+// rather than letting the exception handler turn a client error into a 500.
+builder.Services.Configure<ExceptionHandlerOptions>(o =>
+    o.StatusCodeSelector = ex => ex is BadHttpRequestException bad ? bad.StatusCode : StatusCodes.Status500InternalServerError);
 builder.Services.AddOpenApi();
 builder.Services.AddSingleton(TimeProvider.System);
 
