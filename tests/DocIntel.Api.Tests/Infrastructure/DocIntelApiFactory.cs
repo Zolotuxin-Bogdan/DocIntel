@@ -9,12 +9,15 @@ using Testcontainers.PostgreSql;
 namespace DocIntel.Api.Tests.Infrastructure;
 
 /// <summary>
-/// Real API + real Postgres with pgvector (Docker required). Only the embedding provider is faked,
+/// Real API + real Postgres with pgvector (Docker required). Only the AI provider (embeddings and chat) is faked,
 /// so tests are free, offline and deterministic.
 /// </summary>
 public sealed class DocIntelApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("pgvector/pgvector:pg17").Build();
+
+    /// <summary>The chat model the app talks to; set <see cref="FakeChatClient.Reply"/> per test.</summary>
+    public FakeChatClient ChatClient { get; } = new();
 
     public async ValueTask InitializeAsync() => await _postgres.StartAsync();
 
@@ -47,11 +50,14 @@ public sealed class DocIntelApiFactory : WebApplicationFactory<Program>, IAsyncL
         builder.UseSetting("Ai:ApiKey", "test-key");
         builder.UseSetting("Ai:ChatModel", "test-chat");
         builder.UseSetting("Ai:EmbeddingModel", "test-embedding");
+        builder.UseSetting("Qa:TimeoutSeconds", "5"); // the minimum, so the stuck-provider test stays short
 
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IEmbeddingGenerator<string, Embedding<float>>>();
             services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>, FakeEmbeddingGenerator>();
+            services.RemoveAll<IChatClient>();
+            services.AddSingleton<IChatClient>(ChatClient);
         });
     }
 }

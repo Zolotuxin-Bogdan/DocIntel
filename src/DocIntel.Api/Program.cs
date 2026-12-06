@@ -3,6 +3,7 @@ using DocIntel.Api.Auth;
 using DocIntel.Api.Data;
 using DocIntel.Api.Documents;
 using DocIntel.Api.Ingestion;
+using DocIntel.Api.Questions;
 using Microsoft.EntityFrameworkCore;
 using Pgvector.EntityFrameworkCore;
 using Scalar.AspNetCore;
@@ -21,6 +22,7 @@ builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(
 builder.Services.AddAppAuthentication(builder.Configuration);
 builder.Services.AddAppAi(builder.Configuration);
 builder.Services.AddIngestion(builder.Configuration);
+builder.Services.AddQuestionAnswering(builder.Configuration);
 
 // Reject oversized uploads before they are buffered; 64 KB covers multipart headers and boundaries.
 var maxUploadBytes = builder.Configuration.GetValue<long?>("Ingestion:MaxFileSizeBytes") ?? IngestionOptions.DefaultMaxFileSizeBytes;
@@ -50,6 +52,7 @@ if (app.Environment.IsDevelopment())
 
 app.MapAuthEndpoints(app.Environment);
 app.MapDocumentEndpoints();
+app.MapQuestionEndpoints();
 
 app.Run();
 
