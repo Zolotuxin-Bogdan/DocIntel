@@ -1,0 +1,13 @@
+bin/
+obj/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+TestResults/
+*.DotSettings.user
+
+# Secrets live in dotnet user-secrets or environment variables, never in the repo
+appsettings.*.local.json
+.env
