@@ -39,10 +39,8 @@ Prerequisites: .NET 10 SDK, Docker.
 # 1. Database
 docker compose up -d
 
-# 2. Restore and create the initial migration (not committed yet — generated on your machine)
+# 2. Tools (dotnet-ef). The schema is applied automatically on start in Development.
 dotnet tool restore
-dotnet restore
-dotnet ef migrations add Initial --project src/DocIntel.Api --output-dir Data/Migrations
 
 # 3. AI provider (free Gemini API key: https://aistudio.google.com → Get API key)
 cd src/DocIntel.Api
@@ -92,6 +90,7 @@ dotnet test   # Docker must be running: integration tests start pgvector in Test
 - `TextChunkerTests` — chunking rules (page boundaries, sentence-aware cuts, termination on text without spaces).
 - `DocumentsApiTests` — real API + real Postgres; only the embedding provider is faked (deterministic vectors),
   so tests are free and offline. Covers ingestion, idempotent upload, PDF validation, per-user isolation, 401 behaviour.
+- `AuthApiTests` — logout returns `204` and the session cookie stops working.
 
 ## Roadmap
 
@@ -109,4 +108,3 @@ dotnet test   # Docker must be running: integration tests start pgvector in Test
 - The embedding provider must honour the requested 768 dimensions. If it does not, ingestion fails loudly
   rather than writing vectors the index cannot use.
 - File bytes are stored in Postgres; fine for the 10 MB limit, move to blob storage before raising it.
-- Package versions for third-party libraries float in `Directory.Packages.props` until the first restore — pin them.

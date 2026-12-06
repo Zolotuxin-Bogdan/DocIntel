@@ -15,18 +15,14 @@ Be concise and structured; challenge weak decisions instead of agreeing.
 
 | Stage | State |
 |---|---|
-| 1. Skeleton: OAuth + dev login, Postgres + pgvector, document CRUD | done, **never compiled yet** |
-| 2. Ingestion: PDF → pages → chunks → embeddings → HNSW index | done, **never compiled yet** |
+| 1. Skeleton: OAuth + dev login, Postgres + pgvector, document CRUD | done, builds clean, tests green |
+| 2. Ingestion: PDF → pages → chunks → embeddings → HNSW index | done, builds clean, tests green |
 | 3. Q&A with citations | next — owner writes it, assistant reviews |
 | 4. Structured extraction (invoice → typed record) | todo |
 | 5. Evals, Dockerfile, public deploy, README GIF | todo |
 
-The scaffold was generated without a .NET SDK or NuGet access. First tasks on a new machine:
-1. `dotnet build` and fix any compile errors (most likely spots: PdfPig namespaces in `PdfTextExtractor.cs` /
-   `TestPdf.cs`, `Microsoft.Extensions.AI` extension names in `AiSetup.cs`).
-2. Pin package versions: replace every `*` in `Directory.Packages.props` with the resolved version
-   (`dotnet list package`), then remove `CentralPackageFloatingVersionsEnabled`.
-3. Generate the initial migration (see Commands).
+Build has 0 warnings — keep it that way. Package versions are pinned; `Initial` migration is committed.
+Not yet verified by hand: a real run against Gemini (only the fake embedding generator is exercised by tests).
 
 ## Commands
 
@@ -56,7 +52,8 @@ The app fails on start if `Ai:*` options are missing (`ValidateOnStart`) — tha
 ```
 DocIntel.slnx
 Directory.Build.props        net10.0, nullable, implicit usings for all projects
-Directory.Packages.props     central package versions (floating until pinned — see Status)
+Directory.Packages.props     central package versions, pinned (.NET 10 LTS line; no major upgrades without a decision)
+nuget.config                 nuget.org only (<clear/>), so machine-level private feeds never break restore
 global.json                  SDK 10.0.100, rollForward latestFeature
 docker-compose.yml           local Postgres only (dev credentials)
 .config/dotnet-tools.json    dotnet-ef
@@ -72,6 +69,7 @@ src/DocIntel.Api/
                              DocumentChunk.EmbeddingDimensions = 768 (compile-time constant, see Invariants)
     AppDbContext.cs          EF model: unique (OwnerId, ContentHash), HNSW cosine index, cascades;
                              IsUniqueViolation() helper for Postgres 23505
+    Migrations/              Initial (vector extension, vector(768), HNSW)
 
   Auth/
     AuthSetup.cs             cookie auth (SameSite=Lax, Secure, 401/403 instead of redirects),
@@ -105,6 +103,7 @@ tests/DocIntel.Api.Tests/    xUnit v3 (OutputType=Exe)
     TestPdf.cs               builds real PDFs in memory (PdfPig writer)
   TextChunkerTests.cs        chunking rules
   DocumentsApiTests.cs       ingestion end-to-end, idempotent upload, PDF validation, user isolation, 401
+  AuthApiTests.cs            logout returns 204 and ends the session
 ```
 
 ## Invariants — do not break without a deliberate decision
@@ -129,6 +128,8 @@ tests/DocIntel.Api.Tests/    xUnit v3 (OutputType=Exe)
 - **KISS over SOLID.** One API project with feature folders. No repositories over EF, no MediatR, no
   interfaces with a single implementation unless a test needs the seam.
 - Minimal APIs, endpoint groups per feature, handlers as private static methods.
+  A handler whose only parameter is `HttpContext` binds as `RequestDelegate` and drops its `IResult` —
+  map it as `(Delegate)Handler` (ASP0016).
 - Errors → `Results.Problem(...)` (ProblemDetails) with a correct status code.
 - Every async method takes and passes `CancellationToken`.
 - Comments explain **why** (business rules, trade-offs), never what the code does.
